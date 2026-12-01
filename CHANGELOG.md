@@ -2,6 +2,13 @@
 
 All notable changes to hedos are documented here. Each release section below is what ships as the GitHub Release notes.
 
+## v1.6.3 - 2026-12-01
+
+- `hedos launch codex` runs OpenAI's Codex CLI on a local model. Codex is pointed at the gateway through `-c` command-line overrides, so `~/.codex/config.toml` and `CODEX_HOME` are left as they are, and it is told the model's context window when hedos knows it. Codex's `/model` picker still lists OpenAI's models; to switch, relaunch with another `-m`. Its sub-agent and web-search tools are not offered to local models.
+- `hedos launch pi` runs Pi on a local model. hedos writes a small extension for each launch, `pi-hedos-<port>.ts` in its `launch/` folder, that registers the served models with their window and whether they read images, and removes it when Pi exits, so Pi's own folder (sessions, login, settings) is never touched. Pi's compaction thresholds are Pi's own settings; on a window of about 20k to 36k tokens it may compact often, and [docs/cli.md](docs/cli.md) says how to tune them.
+- The gateway serves the OpenAI Responses API at `POST /v1/responses`, the only API Codex speaks. It takes text, images, reasoning, function and custom tool calls and their results (images in a tool result included), streams the Responses event grammar or answers in one piece, routes through `auto` like any chat request, and ends a stream that fails partway with `response.failed`. Stored responses are not kept, so a request that continues one by `previous_response_id` is refused.
+- hedos adds its own flags for a harness ahead of any `--` in the arguments you pass it, so they are no longer read as plain text after your `--`. Before, `hedos launch pi -- -p -- text` lost the flags that point Pi at the gateway.
+
 ## v1.6.2 - 2026-11-26
 
 - Inkling 2 runs on Apple Silicon. hedos serves the original [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and `Inkling-2-Small` checkpoints through mlx-vlm, reading the Hugging Face snapshot in place with its mixed NVFP4/MXFP8 weights, so nothing is converted or copied. Mini needs its `hf_quant_config.json`, which a `hedos pull` keeps. A Mini already in the Hugging Face cache, left unresolved on the shelf by an earlier hedos, is picked up the first time the shelf is read. MLX conversions of any Inkling run on mlx-vlm too, and no longer on mlx-lm, which cannot load them. The variable-loop research checkpoint does not load in mlx-vlm and stays unresolved.
