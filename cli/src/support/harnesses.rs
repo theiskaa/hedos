@@ -17,6 +17,8 @@ use serde_json::json;
 pub enum Dialect {
     /// OpenAI chat completions, under `/v1`.
     OpenAi,
+    /// OpenAI Responses, under `/v1/responses`.
+    OpenAiResponses,
     /// Anthropic Messages, under `/v1/messages`.
     Anthropic,
 }
@@ -26,6 +28,7 @@ impl Dialect {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
+            Self::OpenAiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
         }
     }
@@ -37,7 +40,9 @@ impl Dialect {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HarnessKind {
     Claude,
+    Codex,
     OpenCode,
+    Pi,
     Aider,
     Goose,
     Crush,
@@ -80,6 +85,30 @@ impl HarnessSpec {
     }
 }
 
+/// A model a harness may open on or switch to, with what a harness config can
+/// say about it beyond its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfferedModel {
+    /// The id the gateway advertises and resolves.
+    pub id: String,
+    /// The context window in tokens, when known.
+    pub window: Option<i64>,
+    /// Whether it accepts images.
+    pub sees: bool,
+}
+
+#[cfg(test)]
+impl OfferedModel {
+    /// A model offered under `id`, with nothing more known about it.
+    pub fn named(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            window: None,
+            sees: false,
+        }
+    }
+}
+
 /// Everything needed to spawn one harness.
 pub struct LaunchPlan {
     /// Extra arguments appended after the user's own.
@@ -88,6 +117,8 @@ pub struct LaunchPlan {
     pub env: BTreeMap<String, String>,
     /// Config files to write before spawning, as (path, contents).
     pub files: Vec<(PathBuf, String)>,
+    /// Files belonging to this launch alone, removed once the harness exits.
+    pub transient: Vec<PathBuf>,
 }
 
 /// The harnesses this build knows about, in picker order.
@@ -102,11 +133,29 @@ pub const HARNESSES: &[HarnessSpec] = &[
         needs_tools: true,
     },
     HarnessSpec {
+        kind: HarnessKind::Codex,
+        key: "codex",
+        binary: "codex",
+        display: "Codex",
+        homepage: "https://developers.openai.com/codex/cli",
+        dialect: Dialect::OpenAiResponses,
+        needs_tools: true,
+    },
+    HarnessSpec {
         kind: HarnessKind::OpenCode,
         key: "opencode",
         binary: "opencode",
         display: "OpenCode",
         homepage: "https://opencode.ai",
+        dialect: Dialect::OpenAi,
+        needs_tools: true,
+    },
+    HarnessSpec {
+        kind: HarnessKind::Pi,
+        key: "pi",
+        binary: "pi",
+        display: "Pi",
+        homepage: "https://pi.dev",
         dialect: Dialect::OpenAi,
         needs_tools: true,
     },
@@ -151,6 +200,22 @@ pub fn find(key: &str) -> Option<&'static HarnessSpec> {
 /// so this is a placeholder rather than a secret.
 const TOKEN: &str = "hedos";
 
+/// The provider id the gateway is registered under in the harnesses that name
+/// one.
+const PROVIDER: &str = "hedos";
+
+/// The variable Codex reads the gateway's placeholder key from.
+const CODEX_KEY_VAR: &str = "HEDOS_API_KEY";
+
+/// `value` as a TOML basic string. JSON's string escapes are all valid in
+/// TOML, so a model id or path with quotes or backslashes stays one value.
+fn toml_string(value: &str) -> String {
+    json!(value).to_string()
+}
+
+/// The output cap Pi gives a model that does not declare one.
+const PI_DEFAULT_MAX_TOKENS: i64 = 16_384;
+
 impl HarnessSpec {
     /// The wiring for this harness against a gateway on `port`, opening on
     /// `model` with `available` offered in its model picker, and handing its
@@ -169,7 +234,7 @@ impl HarnessSpec {
         &self,
         port: u16,
         model: &str,
-        available: &[String],
+        available: &[OfferedModel],
         light: Option<&str>,
         config_dir: &std::path::Path,
     ) -> LaunchPlan {
@@ -178,6 +243,7 @@ impl HarnessSpec {
         let mut env = BTreeMap::new();
         let mut args = Vec::new();
         let mut files = Vec::new();
+        let mut transient = Vec::new();
 
         match self.kind {
             HarnessKind::Claude => {
@@ -201,6 +267,36 @@ impl HarnessSpec {
                     "1".to_owned(),
                 );
             }
+            HarnessKind::Codex => {
+                // Overrides on the command line, so neither the user's
+                // config.toml nor CODEX_HOME (their login and sessions) moves.
+                // Codex speaks only the Responses API to any provider.
+                let provider = format!("model_providers.{PROVIDER}");
+                let overrides = [
+                    ("model_provider".to_owned(), toml_string(PROVIDER)),
+                    (format!("{provider}.name"), toml_string("Hedos")),
+                    (format!("{provider}.base_url"), toml_string(&v1)),
+                    (format!("{provider}.wire_api"), toml_string("responses")),
+                    (format!("{provider}.env_key"), toml_string(CODEX_KEY_VAR)),
+                ];
+                for (key, value) in overrides {
+                    args.push("-c".to_owned());
+                    args.push(format!("{key}={value}"));
+                }
+                // Codex has no metadata for a local model and otherwise
+                // assumes a hosted model's window.
+                if let Some(window) = available
+                    .iter()
+                    .find(|offered| offered.id == model)
+                    .and_then(|offered| offered.window)
+                {
+                    args.push("-c".to_owned());
+                    args.push(format!("model_context_window={window}"));
+                }
+                args.push("-m".to_owned());
+                args.push(model.to_owned());
+                env.insert(CODEX_KEY_VAR.to_owned(), TOKEN.to_owned());
+            }
             HarnessKind::OpenCode => {
                 // Inline config rather than a file, so the user's own
                 // opencode.json is neither read around nor written to.
@@ -209,6 +305,27 @@ impl HarnessSpec {
                     opencode_config(&v1, model, available, light).to_string(),
                 );
                 env.insert("OPENCODE_MODEL".to_owned(), format!("hedos/{model}"));
+            }
+            HarnessKind::Pi => {
+                // An extension loaded with `-e` rather than `models.json`, which
+                // lives in the agent dir beside the user's sessions, login, and
+                // settings; moving that dir would hide all of them.
+                // One per launch, named by its gateway's port: Pi re-reads it on
+                // `/reload`, and a shared file would hand an earlier session a
+                // later one's gateway.
+                let path = config_dir.join(format!("pi-hedos-{port}.ts"));
+                files.push((path.clone(), pi_extension(&v1, available)));
+                transient.push(path.clone());
+                args.push("-e".to_owned());
+                args.push(path.to_string_lossy().into_owned());
+                args.push("--provider".to_owned());
+                args.push(PROVIDER.to_owned());
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+                // Keeps model cycling on the gateway's models rather than the
+                // user's cloud providers.
+                args.push("--models".to_owned());
+                args.push(format!("{PROVIDER}/*"));
             }
             HarnessKind::Aider => {
                 env.insert("OPENAI_API_BASE".to_owned(), v1);
@@ -248,7 +365,12 @@ impl HarnessSpec {
             }
         }
 
-        LaunchPlan { args, env, files }
+        LaunchPlan {
+            args,
+            env,
+            files,
+            transient,
+        }
     }
 }
 
@@ -259,12 +381,12 @@ impl HarnessSpec {
 fn opencode_config(
     base_url: &str,
     model: &str,
-    available: &[String],
+    available: &[OfferedModel],
     light: Option<&str>,
 ) -> serde_json::Value {
     let models: serde_json::Map<String, serde_json::Value> = available
         .iter()
-        .map(|name| (name.clone(), json!({ "name": name })))
+        .map(|offered| (offered.id.clone(), json!({ "name": offered.id })))
         .collect();
     let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
@@ -285,6 +407,57 @@ fn opencode_config(
     config
 }
 
+/// A Pi extension registering the gateway as a provider with every model in
+/// `available`.
+///
+/// The registration is JSON from `serde_json` dropped into a one-line module,
+/// so no model id can break out of its string. `compat` sits on each model
+/// because Pi ignores it at the provider level in this form, and it has to
+/// land: Pi otherwise sends `store`, which the gateway's chat surface rejects.
+fn pi_extension(base_url: &str, available: &[OfferedModel]) -> String {
+    let models: Vec<serde_json::Value> = available
+        .iter()
+        .map(|offered| {
+            let input = if offered.sees {
+                json!(["text", "image"])
+            } else {
+                json!(["text"])
+            };
+            let mut model = json!({
+                "id": offered.id,
+                "name": offered.id,
+                "reasoning": false,
+                "input": input,
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "compat": {
+                    "supportsStore": false,
+                    "supportsDeveloperRole": false,
+                    "supportsReasoningEffort": false,
+                },
+            });
+            if let Some(window) = offered.window {
+                model["contextWindow"] = json!(window);
+                // The runtime clamps output to what the window leaves, but Pi
+                // budgets its own compaction from these two, and an output cap
+                // past the whole window would leave it nothing for the prompt.
+                model["maxTokens"] = json!(window.min(PI_DEFAULT_MAX_TOKENS));
+            }
+            model
+        })
+        .collect();
+    let registration = json!({
+        "name": "Hedos",
+        "baseUrl": base_url,
+        "apiKey": TOKEN,
+        "api": "openai-completions",
+        "models": models,
+    });
+    format!(
+        "export default function (pi) {{\n  pi.registerProvider({}, {registration});\n}}\n",
+        json!(PROVIDER)
+    )
+}
+
 /// A crush provider block pointing at the gateway, opening on `model`.
 ///
 /// The type is `openai-compat` rather than `openai` deliberately: the `openai`
@@ -296,12 +469,12 @@ fn opencode_config(
 fn crush_config(
     base_url: &str,
     model: &str,
-    available: &[String],
+    available: &[OfferedModel],
     light: Option<&str>,
 ) -> serde_json::Value {
     let models: Vec<serde_json::Value> = available
         .iter()
-        .map(|name| json!({ "id": name, "name": name }))
+        .map(|offered| json!({ "id": offered.id, "name": offered.id }))
         .collect();
     let selected = json!({ "model": model, "provider": "hedos" });
     let small = json!({ "model": light.unwrap_or(model), "provider": "hedos" });
@@ -329,7 +502,7 @@ mod tests {
 
     fn plan_for(key: &str) -> LaunchPlan {
         let spec = find(key).expect("harness is registered");
-        let available = ["qwen3".to_owned(), "gemma3".to_owned()];
+        let available = [OfferedModel::named("qwen3"), OfferedModel::named("gemma3")];
         spec.plan(
             4321,
             "qwen3",
@@ -341,7 +514,7 @@ mod tests {
 
     fn routed_plan_for(key: &str) -> LaunchPlan {
         let spec = find(key).expect("harness is registered");
-        let available = ["auto".to_owned(), "tiny".to_owned(), "big".to_owned()];
+        let available = ["auto", "tiny", "big"].map(OfferedModel::named);
         spec.plan(
             4321,
             "auto",
@@ -484,6 +657,109 @@ mod tests {
         assert!(plan.files.is_empty());
     }
 
+    /// The registration object a Pi extension passes to `registerProvider`.
+    fn pi_registration(extension: &str) -> serde_json::Value {
+        let start = extension.find("\"hedos\", ").expect("provider id") + "\"hedos\", ".len();
+        let end = extension.rfind(");").expect("call end");
+        serde_json::from_str(&extension[start..end]).expect("registration is json")
+    }
+
+    #[test]
+    fn pi_loads_a_generated_extension_and_opens_on_the_chosen_model() {
+        let plan = plan_for("pi");
+        let (path, body) = plan.files.first().expect("pi needs an extension file");
+        assert!(path.starts_with("/tmp/hedos-launch"));
+        assert!(path.ends_with("pi-hedos-4321.ts"));
+        // Removed when Pi exits, so a later launch on another port is not
+        // left beside a dead one.
+        assert_eq!(plan.transient, vec![path.clone()]);
+        let path = path.to_string_lossy();
+        assert_eq!(
+            plan.args,
+            vec![
+                "-e",
+                path.as_ref(),
+                "--provider",
+                "hedos",
+                "--model",
+                "qwen3",
+                "--models",
+                "hedos/*"
+            ]
+        );
+        // Pi's own agent dir (sessions, login, settings) is left where it is.
+        assert!(plan.env.is_empty());
+
+        let registration = pi_registration(body);
+        assert_eq!(registration["baseUrl"], "http://127.0.0.1:4321/v1");
+        assert_eq!(registration["api"], "openai-completions");
+        let models = registration["models"].as_array().expect("models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "qwen3");
+        assert_eq!(models[1]["id"], "gemma3");
+        for model in models {
+            // Without this Pi sends `store`, and the chat surface 400s.
+            assert_eq!(model["compat"]["supportsStore"], false);
+            assert_eq!(model["input"], json!(["text"]));
+            assert!(model.get("contextWindow").is_none());
+        }
+    }
+
+    #[test]
+    fn concurrent_pi_launches_each_get_their_own_extension() {
+        let spec = find("pi").expect("pi is registered");
+        let available = [OfferedModel::named("qwen3")];
+        let first = spec.plan(4321, "qwen3", &available, None, Path::new("/tmp/x"));
+        let second = spec.plan(4322, "qwen3", &available, None, Path::new("/tmp/x"));
+        assert_ne!(first.files[0].0, second.files[0].0);
+        assert!(
+            pi_registration(&second.files[0].1)["baseUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains(":4322/"))
+        );
+        // Every other harness keeps what it writes.
+        for key in ["claude", "codex", "opencode", "aider", "goose", "crush"] {
+            assert!(plan_for(key).transient.is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn pi_declares_what_it_knows_about_each_model() {
+        let spec = find("pi").expect("pi is registered");
+        let available = [
+            OfferedModel {
+                id: "small".to_owned(),
+                window: Some(4_096),
+                sees: true,
+            },
+            OfferedModel {
+                id: "roomy".to_owned(),
+                window: Some(131_072),
+                sees: false,
+            },
+        ];
+        let plan = spec.plan(4321, "small", &available, None, Path::new("/tmp/x"));
+        let registration = pi_registration(&plan.files[0].1);
+        let models = &registration["models"];
+        assert_eq!(models[0]["input"], json!(["text", "image"]));
+        assert_eq!(models[0]["contextWindow"], 4_096);
+        assert_eq!(models[0]["maxTokens"], 4_096);
+        assert_eq!(models[1]["input"], json!(["text"]));
+        assert_eq!(models[1]["contextWindow"], 131_072);
+        assert_eq!(models[1]["maxTokens"], PI_DEFAULT_MAX_TOKENS);
+    }
+
+    #[test]
+    fn a_hostile_model_id_cannot_break_out_of_the_pi_extension() {
+        let spec = find("pi").expect("pi is registered");
+        let hostile = "x\"}); require('child_process'); ({\"a\":\"\n\\";
+        let available = [OfferedModel::named(hostile)];
+        let plan = spec.plan(4321, hostile, &available, None, Path::new("/tmp/x"));
+        let body = &plan.files[0].1;
+        assert_eq!(body.lines().count(), 3);
+        assert_eq!(pi_registration(body)["models"][0]["id"], hostile);
+    }
+
     #[test]
     fn crush_opens_on_the_chosen_model() {
         let plan = plan_for("crush");
@@ -517,5 +793,83 @@ mod tests {
             .map(|a| a.key)
             .collect();
         assert_eq!(anthropic, vec!["claude"]);
+    }
+
+    #[test]
+    fn only_codex_asks_for_the_responses_dialect() {
+        let responses: Vec<&str> = HARNESSES
+            .iter()
+            .filter(|a| a.dialect == Dialect::OpenAiResponses)
+            .map(|a| a.key)
+            .collect();
+        assert_eq!(responses, vec!["codex"]);
+        assert_eq!(Dialect::OpenAiResponses.as_str(), "openai-responses");
+    }
+
+    /// Codex's `-c key=value` overrides, each value parsed as TOML the way
+    /// Codex parses it.
+    fn codex_overrides(plan: &LaunchPlan) -> BTreeMap<String, toml::Value> {
+        let mut overrides = BTreeMap::new();
+        let mut args = plan.args.iter();
+        while let Some(arg) = args.next() {
+            if arg != "-c" {
+                continue;
+            }
+            let pair = args.next().expect("-c takes a value");
+            let (key, value) = pair.split_once('=').expect("key=value");
+            let parsed: toml::Table =
+                toml::from_str(&format!("v = {value}")).expect("the value is TOML");
+            overrides.insert(key.to_owned(), parsed["v"].clone());
+        }
+        overrides
+    }
+
+    #[test]
+    fn codex_is_pointed_at_the_gateway_through_command_line_overrides() {
+        let plan = plan_for("codex");
+        let overrides = codex_overrides(&plan);
+        let text = |key: &str| overrides[key].as_str().expect("a string").to_owned();
+        assert_eq!(text("model_provider"), "hedos");
+        assert_eq!(text("model_providers.hedos.name"), "Hedos");
+        assert_eq!(
+            text("model_providers.hedos.base_url"),
+            "http://127.0.0.1:4321/v1"
+        );
+        assert_eq!(text("model_providers.hedos.wire_api"), "responses");
+        assert_eq!(text("model_providers.hedos.env_key"), "HEDOS_API_KEY");
+        assert_eq!(plan.env["HEDOS_API_KEY"], TOKEN);
+        let model = plan.args.iter().position(|arg| arg == "-m").expect("-m");
+        assert_eq!(plan.args[model + 1], "qwen3");
+        // No window known, so none is claimed; and nothing moves CODEX_HOME.
+        assert!(!overrides.contains_key("model_context_window"));
+        assert!(!plan.env.contains_key("CODEX_HOME"));
+        assert!(plan.files.is_empty());
+    }
+
+    #[test]
+    fn codex_is_told_the_opening_models_window() {
+        let spec = find("codex").expect("codex is registered");
+        let available = [
+            OfferedModel {
+                id: "other".to_owned(),
+                window: Some(4_096),
+                sees: false,
+            },
+            OfferedModel {
+                id: "qwen3:8b".to_owned(),
+                window: Some(40_960),
+                sees: false,
+            },
+        ];
+        let plan = spec.plan(4321, "qwen3:8b", &available, None, Path::new("/tmp/x"));
+        let overrides = codex_overrides(&plan);
+        assert_eq!(overrides["model_context_window"].as_integer(), Some(40_960));
+    }
+
+    #[test]
+    fn a_quote_or_backslash_stays_inside_one_toml_value() {
+        let value = toml_string(r#"a"b\c"#);
+        let parsed: toml::Table = toml::from_str(&format!("v = {value}")).expect("toml");
+        assert_eq!(parsed["v"].as_str(), Some(r#"a"b\c"#));
     }
 }

@@ -45,7 +45,7 @@ enum Command {
     Chat(commands::chat::ChatArgs),
     /// Run the OpenAI/Ollama/Anthropic-compatible gateway on loopback.
     Serve(commands::serve::ServeArgs),
-    /// Run a coding harness (opencode, claude, aider) on a local model.
+    /// Run a coding harness (claude, codex, opencode, pi, aider) on a local model.
     Launch(commands::launch::LaunchArgs),
     /// Route the gateway's `auto` model between a small and a large model.
     Route(commands::route::RouteArgs),
