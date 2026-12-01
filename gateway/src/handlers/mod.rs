@@ -28,6 +28,7 @@ pub mod images;
 pub mod messages;
 pub mod models;
 mod named;
+pub mod responses;
 pub mod speech;
 pub mod stream;
 pub mod systemone;

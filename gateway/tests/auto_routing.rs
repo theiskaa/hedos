@@ -17,6 +17,7 @@ use gateway::error::GatewayErrorKind;
 use gateway::handlers::chat::{OllamaChatHandler, OpenAIChatHandler};
 use gateway::handlers::generate::{OllamaGenerateHandler, OpenAICompletionsHandler};
 use gateway::handlers::messages::AnthropicMessagesHandler;
+use gateway::handlers::responses::OpenAIResponsesHandler;
 use gateway::handlers::{GatewayHandling, ROUTE_REASON_HEADER, ROUTED_MODEL_HEADER};
 use gateway::identity::GatewayIdentity;
 use gateway::port::GatewayPort;
@@ -176,6 +177,40 @@ async fn anthropic_messages_route_past_the_reminders_claude_code_injects() {
     .unwrap();
     assert_eq!(reply.header(ROUTED_MODEL_HEADER), Some("tiny"));
     assert_eq!(reply.header(ROUTE_REASON_HEADER), Some("short turn"));
+}
+
+#[tokio::test]
+async fn a_codex_turn_on_the_responses_endpoint_routes_like_any_chat() {
+    let port = routed_port();
+    let body = serde_json::json!({
+        "model": "auto",
+        "input": [
+            {"type": "message", "role": "developer", "content": [
+                {"type": "input_text", "text": "You are a coding agent running in the Codex CLI."},
+            ]},
+            {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "what does this repo do?"},
+            ]},
+        ],
+        "tools": [{"type": "function", "name": "exec_command", "parameters": {"type": "object"}}],
+        "store": false,
+        "stream": true,
+    })
+    .to_string();
+    let reply = send(
+        &OpenAIResponsesHandler::default(),
+        &port,
+        "/v1/responses",
+        &body,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.header(ROUTED_MODEL_HEADER), Some("tiny"));
+    assert_eq!(reply.header(ROUTE_REASON_HEADER), Some("short turn"));
+    assert_eq!(invoked_names(&port), vec!["tiny"]);
+    // The client asked for `auto`, and the reply says so.
+    assert!(reply.body.contains(r#""model":"auto""#));
+    assert!(reply.body.contains("event: response.completed"));
 }
 
 #[tokio::test]

@@ -549,7 +549,7 @@ hedos launch [harness] [-m <model>] [-- <harness args>...]
 | Flag | Meaning | Default |
 | --- | --- | --- |
 | `-m, --model <name>` | The model to open the harness on, or `auto` for [auto routing](#hedos-route). | pick interactively |
-| `-- <args>` | Anything after `--` is passed straight through to the harness. | none |
+| `-- <args>` | Anything after `--` is passed straight through to the harness, ahead of the flags hedos adds. A `--` of your own stays last, so hedos's flags are still read as flags. | none |
 
 ```sh
 hedos launch                  # pick a harness, then a model
@@ -568,14 +568,16 @@ Under `--json` it prints `harness`, `model`, `port`, and `dialect`.
 | Harness | Binary | Dialect |
 | --- | --- | --- |
 | Claude Code | `claude` | Anthropic |
+| Codex | `codex` | OpenAI Responses |
 | OpenCode | `opencode` | OpenAI |
+| Pi | `pi` | OpenAI |
 | Aider | `aider` | OpenAI |
 | Goose | `goose` | OpenAI |
 | Crush | `crush` | OpenAI |
 
 Omitting the harness in a terminal lists only the ones actually installed. Naming one that is not on your `PATH` says where to get it.
 
-Codex is not supported: it speaks the OpenAI Responses API, which this gateway does not serve, and it removed the setting that made it speak chat completions.
+Codex speaks only the OpenAI Responses API, which the gateway serves at [`/v1/responses`](gateway.md#openai-responses) for it. Its hosted tools (web search) and sub-agents are not offered to a local model, and the context window it is given is the model's.
 
 #### The pre-flight check
 
@@ -597,9 +599,11 @@ Every harness here except Aider drives the model entirely through tool calls, so
 
 #### Your config and the model list
 
-Your own harness config is never read around or written to. Harnesses that can be configured through the environment are; the rest get a generated config under the hedos data directory (owner-only), so running the harness directly afterwards behaves exactly as it did before.
+Your own harness config is never read around or written to. Harnesses that can be configured through the environment or their own flags are (Codex takes `-c` overrides, so `~/.codex/config.toml` and `CODEX_HOME` stay as they are); the rest get a generated config under the hedos data directory (owner-only), so running the harness directly afterwards behaves exactly as it did before. Pi's is an extension loaded with `-e`, which leaves its agent directory, and with it your sessions, login and settings, where it is.
 
-The whole tool-capable shelf (the whole chat-capable shelf, for Aider) is offered inside the harness, not just the model you named, so you can switch models there. `-m` only chooses the one it opens on.
+The whole tool-capable shelf (the whole chat-capable shelf, for Aider) is offered inside the harness, not just the model you named, so you can switch models there. `-m` only chooses the one it opens on. Codex is the exception: its model picker lists OpenAI's models, so relaunch with another `-m` to switch.
+
+Pi is told each model's context window and whether it reads images. Its compaction thresholds (`compaction.reserveTokens`, `compaction.keepRecentTokens`) are its own settings, so on a small window set them in `~/.pi/agent/settings.json`, per model under `compaction.modelOverrides` keyed `hedos/<model>`.
 
 #### Interrupts and exit code
 

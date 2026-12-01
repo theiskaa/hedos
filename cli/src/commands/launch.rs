@@ -21,7 +21,7 @@ use runtime::settings::{DEFAULT_ROUTE_NAME, ROUTING_OFF, RoutingSettings};
 use tokio::sync::oneshot;
 
 use crate::error::CliError;
-use crate::support::harnesses::{self, HarnessSpec};
+use crate::support::harnesses::{self, HarnessSpec, OfferedModel};
 use crate::support::interactive;
 use crate::support::output::Out;
 use crate::support::payload;
@@ -140,15 +140,13 @@ pub(crate) async fn launch(
 ) -> Result<std::process::ExitStatus, CliError> {
     let shelf = session.shelf().await;
     let needed = spec.needed_capability();
-    // The ids the harness sends back must be the ones `/v1/models` advertises,
-    // or the gateway cannot resolve them.
-    let wire_id = |record: &ModelRecord| record.wire_id().to_owned();
     // The models offered inside the harness's own picker: the same tool-capable
     // set, so switching models there can't land on one that won't work either.
-    let mut available: Vec<String> = shelf
+    let window = |record: &ModelRecord| session.kernel.context_window(record, &Capability::chat());
+    let mut available: Vec<OfferedModel> = shelf
         .iter()
         .filter(|record| record.capabilities.contains(&needed))
-        .map(wire_id)
+        .map(|record| offered(record, window(record)))
         .collect();
 
     let configured;
@@ -163,16 +161,16 @@ pub(crate) async fn launch(
         .map(|auto| auto.resolved(&shelf, &GatewayScopes::all()))
         .unwrap_or_default();
     if let Some(auto) = auto
-        && tiers.iter().any(|(_, record)| record.is_some())
+        && let Some(routed) = offered_auto(auto, &tiers, &needed, window)
     {
-        available.insert(0, auto.name().to_owned());
+        available.insert(0, routed);
     }
     let light = auto.and_then(|auto| light_model(auto, &tiers, &needed));
 
     let model = match chosen {
         LaunchModel::Record(record) => {
             preflight(session, record, spec, out).await?;
-            wire_id(record)
+            record.wire_id().to_owned()
         }
         LaunchModel::Auto(auto) => {
             preflight_routed(session, auto, &tiers, spec, &needed, out).await?;
@@ -222,6 +220,9 @@ pub(crate) async fn launch(
 
     let status = spawn_harness(program, spec, &plan, passthrough).await;
     interrupt_guard.abort();
+    for path in &plan.transient {
+        let _ = std::fs::remove_file(path);
+    }
     let status = status?;
     let _ = stop.send(());
     if let Ok(Err(error)) = server_task.await {
@@ -438,6 +439,53 @@ async fn preflight_routed(
     Ok(())
 }
 
+/// `record` as a harness is offered it, with the `window` its requests are
+/// budgeted against. The id must be the one `/v1/models` advertises, or the
+/// gateway cannot resolve what the harness sends back.
+fn offered(record: &ModelRecord, window: Option<i64>) -> OfferedModel {
+    OfferedModel {
+        id: record.wire_id().to_owned(),
+        window,
+        sees: record.can(&Capability::see()),
+    }
+}
+
+/// The `auto` model as a harness is offered it, when either routed model is
+/// ready. It reports what holds whichever model a request lands on: the
+/// smaller window, and sight only when both see. A model that cannot serve the
+/// harness takes none of its requests, so it does not count, unless neither
+/// can.
+fn offered_auto(
+    auto: &AutoRoute,
+    tiers: &ByTier<Option<ModelRecord>>,
+    needed: &Capability,
+    window: impl Fn(&ModelRecord) -> Option<i64>,
+) -> Option<OfferedModel> {
+    let ready: Vec<&ModelRecord> = tiers
+        .iter()
+        .filter_map(|(_, record)| record.as_ref())
+        .collect();
+    let serving: Vec<&ModelRecord> = ready
+        .iter()
+        .copied()
+        .filter(|record| record.can(needed))
+        .collect();
+    let counted = if serving.is_empty() { ready } else { serving };
+    if counted.is_empty() {
+        return None;
+    }
+    let offers: Vec<OfferedModel> = counted
+        .into_iter()
+        .map(|record| offered(record, window(record)))
+        .collect();
+    let windows: Option<Vec<i64>> = offers.iter().map(|offer| offer.window).collect();
+    Some(OfferedModel {
+        id: auto.name().to_owned(),
+        window: windows.and_then(|windows| windows.into_iter().min()),
+        sees: offers.iter().all(|offer| offer.sees),
+    })
+}
+
 /// The model a harness hands its light background work (titles, summaries,
 /// commit messages) while routing is on: `auto` itself, whatever model the
 /// harness opens on. Short title turns route small anyway, and some of that
@@ -537,8 +585,7 @@ async fn spawn_harness(
     passthrough: &[String],
 ) -> Result<std::process::ExitStatus, CliError> {
     let mut command = tokio::process::Command::new(program);
-    command.args(passthrough);
-    command.args(&plan.args);
+    command.args(child_args(passthrough, &plan.args));
     for (key, value) in &plan.env {
         command.env(key, value);
     }
@@ -553,6 +600,23 @@ async fn spawn_harness(
         .wait()
         .await
         .map_err(|error| CliError::new(format!("{} failed: {error}", spec.binary)))
+}
+
+/// The harness's arguments: the user's own, then the plan's, which land ahead
+/// of a `--` the user passed so they are still read as options rather than as
+/// the prompt.
+fn child_args<'a>(passthrough: &'a [String], planned: &'a [String]) -> Vec<&'a str> {
+    let split = passthrough
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(passthrough.len());
+    let (options, rest) = passthrough.split_at(split);
+    options
+        .iter()
+        .chain(planned)
+        .chain(rest)
+        .map(String::as_str)
+        .collect()
 }
 
 /// Resolve `arg` to a harness, or let the user pick one when it is absent.
@@ -786,6 +850,98 @@ mod tests {
             Some("auto")
         );
         assert_eq!(light_model(&auto, &only(None), &Capability::chat()), None);
+    }
+
+    #[test]
+    fn auto_is_offered_with_what_holds_for_whichever_model_serves() {
+        let record = |window: Option<i64>, capabilities: Vec<Capability>| {
+            let mut record = ModelRecord::new(
+                "m",
+                Modality::text(),
+                capabilities,
+                ModelSource::new(SourceKind::ollama(), "m"),
+            );
+            record.context_length = window;
+            record
+        };
+        let window = |record: &ModelRecord| record.context_length;
+        let auto = AutoRoute::new(
+            "auto",
+            "tiny",
+            "big",
+            RouteRules::default(),
+            std::time::Duration::from_secs(60),
+        );
+        let calls = || vec![Capability::chat(), Capability::tools()];
+        let seeing = || vec![Capability::chat(), Capability::tools(), Capability::see()];
+
+        let both = ByTier {
+            small: Some(record(Some(8_192), seeing())),
+            large: Some(record(Some(32_768), calls())),
+        };
+        let offer = offered_auto(&auto, &both, &Capability::tools(), window).expect("offered");
+        assert_eq!(offer.id, "auto");
+        assert_eq!(offer.window, Some(8_192));
+        assert!(!offer.sees);
+
+        // A tier that cannot serve the harness takes none of its requests.
+        let one_serves = ByTier {
+            small: Some(record(Some(4_096), vec![Capability::chat()])),
+            large: Some(record(Some(32_768), seeing())),
+        };
+        let offer =
+            offered_auto(&auto, &one_serves, &Capability::tools(), window).expect("offered");
+        assert_eq!(offer.window, Some(32_768));
+        assert!(offer.sees);
+
+        // An unknown window anywhere it could land leaves the whole unknown.
+        let unknown = ByTier {
+            small: Some(record(None, calls())),
+            large: Some(record(Some(32_768), calls())),
+        };
+        let offer = offered_auto(&auto, &unknown, &Capability::tools(), window).expect("offered");
+        assert_eq!(offer.window, None);
+
+        let none = ByTier {
+            small: None,
+            large: None,
+        };
+        assert_eq!(
+            offered_auto(&auto, &none, &Capability::tools(), window),
+            None
+        );
+    }
+
+    #[test]
+    fn a_model_is_offered_under_its_wire_id_with_its_window_and_sight() {
+        let mut record = ModelRecord::new(
+            "Gemma",
+            Modality::text(),
+            vec![Capability::chat(), Capability::see()],
+            ModelSource::new(SourceKind::ollama(), "gemma3:4b"),
+        );
+        record.context_length = Some(131_072);
+        // The window is the one requests are budgeted against, not the
+        // model's declared maximum: a saved context length below it wins.
+        let offer = offered(&record, Some(8_192));
+        assert_eq!(offer.id, record.wire_id());
+        assert_eq!(offer.window, Some(8_192));
+        assert!(offer.sees);
+    }
+
+    #[test]
+    fn plan_arguments_land_ahead_of_a_passthrough_option_terminator() {
+        let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let planned = strings(&["--model", "qwen3"]);
+        assert_eq!(
+            child_args(&strings(&["--print", "--", "-literal prompt"]), &planned),
+            vec!["--print", "--model", "qwen3", "--", "-literal prompt"]
+        );
+        assert_eq!(
+            child_args(&strings(&["exec", "hi"]), &planned),
+            vec!["exec", "hi", "--model", "qwen3"]
+        );
+        assert_eq!(child_args(&[], &planned), vec!["--model", "qwen3"]);
     }
 }
 

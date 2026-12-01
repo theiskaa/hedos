@@ -119,7 +119,7 @@ hedos launch                      # pick a harness, then a model
 hedos launch claude -m qwen3      # or name both
 ```
 
-Claude Code, OpenCode, Aider, Goose, and Crush are supported. The interactive picker lists only the ones installed on your `PATH`, so it never offers a harness that would then fail to launch. Naming one you do not have points you at where to get it.
+Claude Code, Codex, OpenCode, Pi, Aider, Goose, and Crush are supported. The interactive picker lists only the ones installed on your `PATH`, so it never offers a harness that would then fail to launch. Naming one you do not have points you at where to get it.
 
 Your own harness config is never touched, so running the harness directly afterwards behaves exactly as it did before.
 

@@ -200,7 +200,7 @@ hedos launch opencode -m qwen2.5
 OpenCode · Qwen2.5-0.5B-Instruct-4bit · gateway on 127.0.0.1:52817
 ```
 
-`hedos launch` runs a coding harness (Claude Code, OpenCode, Aider, Goose, or Crush) against a model on your shelf, with nothing to configure. It starts a private gateway on a free port inside the same process, points the harness at it, and stops both when the harness exits. Your own harness config is left untouched.
+`hedos launch` runs a coding harness (Claude Code, Codex, OpenCode, Pi, Aider, Goose, or Crush) against a model on your shelf, with nothing to configure. It starts a private gateway on a free port inside the same process, points the harness at it, and stops both when the harness exits. Your own harness config is left untouched.
 
 Leave out the harness to pick from the ones installed on your `PATH`, and leave out `-m` to pick the model. Arguments after `--` go to the harness itself.
 

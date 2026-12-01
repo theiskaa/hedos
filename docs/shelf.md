@@ -231,7 +231,7 @@ A warm model must be unloaded first. When you press `y`, the card checks again; 
 
 `l`, `T` and `S` hand the terminal over. The UI steps aside, the command owns the terminal, and the shelf is back the moment it ends, with a row in the strip saying how it went (`ran 4m`, or `ran 4m · exit 1`).
 
-- **`l`** opens a card of the harnesses (Claude Code, OpenCode, Aider, Goose, Crush). One that is not installed, or that needs tool calls from a model without them, is listed with the reason. `j`/`k` or the arrows move, `enter` launches, `esc` closes. See [`hedos launch`](cli.md#hedos-launch).
+- **`l`** opens a card of the harnesses (Claude Code, Codex, OpenCode, Pi, Aider, Goose, Crush). One that is not installed, or that needs tool calls from a model without them, is listed with the reason. `j`/`k` or the arrows move, `enter` launches, `esc` closes. See [`hedos launch`](cli.md#hedos-launch).
 - **`T`** runs `hedos chat` on the model. Ctrl-C stops a reply; Ctrl-D ends the chat.
 - **`S`** runs `hedos serve` on the configured port, unless a gateway is already up there. Ctrl-C stops it and brings the shelf back.
 
