@@ -23,6 +23,7 @@ use crate::handlers::models::{
     OllamaPsHandler, OllamaShowHandler, OllamaTagsHandler, OllamaVersionHandler,
     OpenAIModelsHandler,
 };
+use crate::handlers::responses::OpenAIResponsesHandler;
 use crate::handlers::speech::OpenAISpeechHandler;
 use crate::handlers::systemone::SystemOneHandler;
 use crate::handlers::transcriptions::OpenAITranscriptionsHandler;
@@ -97,7 +98,7 @@ impl GatewayRoute {
 
 /// The full route table: chat, completions, embeddings, image, speech, and
 /// transcription on the OpenAI surface, chat/generate/embed on the Ollama
-/// surface, messages on the Anthropic one, TypeSafe's System One, plus the
+/// surface, Responses for Codex, messages on the Anthropic one, TypeSafe's System One, plus the
 /// model-listing and handshake endpoints.
 pub fn standard_routes() -> Vec<GatewayRoute> {
     vec![
@@ -119,6 +120,14 @@ pub fn standard_routes() -> Vec<GatewayRoute> {
         .inference()
         .routed()
         .described("Anthropic", "Stream or complete a message"),
+        GatewayRoute::new(
+            "POST",
+            "/v1/responses",
+            Box::new(OpenAIResponsesHandler::default()),
+        )
+        .inference()
+        .routed()
+        .described("OpenAI", "Stream or complete a response"),
         GatewayRoute::new("POST", "/v1/systemone", Box::new(SystemOneHandler))
             .inference()
             .described("TypeSafe", "Answer typed questions about a state")
