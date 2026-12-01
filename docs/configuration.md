@@ -148,7 +148,7 @@ State lives under `~/.local/share/hedos`, or `$XDG_DATA_HOME/hedos` when that va
 | `env/` | The Python environments the sidecar runtimes build with `uv`: a directory per runtime (`env/mlx-lm/`, `env/audio/`, ...), each with its package cache (`uv-cache/`). `env/manifests/` holds the ones for manifest runtimes, and `env/python/` the Python `uv` downloads when the machine has no 3.12. |
 | `workdirs/` | Scratch directories for the sidecar runtimes. |
 | `runtimes.d/` | Your own runtime manifests. See below. |
-| `launch/` | The harness configuration `hedos launch` generates. Your own harness config is never touched. |
+| `launch/` | The harness configuration `hedos launch` generates: Crush's `crush.json`, and while Pi runs, its extension (`pi-hedos-<port>.ts`, one per launch, removed when Pi exits). Your own harness config is never touched. |
 | `ui/` | What the shelf screen remembers between runs. |
 | `upgrade-check.json` | When hedos last looked for a newer release, and the newest it found. |
 | `engines/llama.cpp/` | The llama.cpp builds hedos runs: the one it carries, unpacked the first time a model runs (`b11669-metal-bundled/`, with llama.cpp's `LICENSE`), and one `hedos engines install llama.cpp` installed (`b11669-cuda-12/`), each with an `installed.json` saying which. `hedos engines remove llama.cpp` removes both; the carried one unpacks again when next needed. |

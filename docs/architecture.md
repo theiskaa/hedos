@@ -40,7 +40,7 @@ Two pieces tie it together:
 
 ### `gateway`
 
-The loopback HTTP server, built on axum. It speaks four dialects: OpenAI (`/v1`), Ollama (`/api`), Anthropic Messages (`/v1/messages`), and TypeSafe's typed decisions (`/v1/systemone`).
+The loopback HTTP server, built on axum. It speaks five dialects: OpenAI (`/v1`), OpenAI Responses (`/v1/responses`), Ollama (`/api`), Anthropic Messages (`/v1/messages`), and TypeSafe's typed decisions (`/v1/systemone`).
 
 - A **wire** layer decodes each dialect's request into the kernel's shape and encodes the kernel's output back.
 - The **router** authenticates a request, matches its route, caps concurrent inference, runs the handler, and writes an audit entry.

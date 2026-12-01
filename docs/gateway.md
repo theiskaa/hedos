@@ -36,6 +36,7 @@ The gateway stops cleanly on Ctrl-C, SIGTERM, or SIGHUP. It takes no new request
 | `POST` | `/v1/audio/transcriptions` | OpenAI | Transcribe an uploaded WAV file (multipart). |
 | `GET` | `/v1/models` | OpenAI | Every ready model, with its context window as `meta.n_ctx`. |
 | `POST` | `/v1/messages` | Anthropic | Chat over the Messages protocol, with tool use. |
+| `POST` | `/v1/responses` | OpenAI | Chat over the Responses protocol, with function and custom tools. Stateless. See [OpenAI Responses](#openai-responses). |
 | `POST` | `/v1/systemone` | TypeSafe | Typed questions (choice, score, noul) to a judge. See [Judges](#judges). |
 | `POST` | `/v1/extract` | hedos | Find contacts in text with an extractor. See [Extractors](#extractors). |
 | `POST` | `/api/chat` | Ollama | Chat over Ollama's NDJSON protocol, with tools. |
@@ -162,6 +163,43 @@ A few things differ from Anthropic's own API:
 - Image blocks are not read. A turn that held only content the gateway cannot read, a pasted screenshot for instance, stays in the conversation as a placeholder (`[unsupported content: image]`) rather than vanishing.
 - Unknown top-level fields are ignored rather than refused, since Claude Code sends fields such as `thinking`, `context_management`, `output_config`, and `cache_control` to every model it does not recognize.
 
+### OpenAI Responses
+
+This is the dialect Codex speaks, and the only one it speaks, so it exists for `hedos launch codex`. It shares the OpenAI base URL:
+
+```sh
+curl http://127.0.0.1:43367/v1/responses \
+  -H 'content-type: application/json' \
+  -d '{"model": "qwen2.5", "input": "hi"}'
+```
+
+```json
+{
+  "id": "resp_7c1e9a3b5d2f4a6c8e0b1d3f5a7c9e2b",
+  "object": "response",
+  "created_at": 1764547200,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "qwen2.5",
+  "output": [{
+    "id": "msg_7c1e9a3b5d2f4a6c8e0b1d3f5a7c9e2b_0",
+    "type": "message",
+    "status": "completed",
+    "role": "assistant",
+    "content": [{"type": "output_text", "text": "Hello! How can I help you today?", "annotations": []}]
+  }],
+  "usage": {"input_tokens": 9, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 10, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 19}
+}
+```
+
+A few things differ from OpenAI's own API:
+
+- Nothing is stored. A request that leans on a stored response (`previous_response_id`, `conversation`, or an `item_reference` input) is a `400`; send the whole conversation in `input`, as Codex does with `store: false`.
+- `input` may be a string or a list of items: messages (`developer` and `system` both become the system prompt), `function_call` and `function_call_output`, and `custom_tool_call` and its output. `reasoning` items are dropped, since they come back encrypted for a hosted model, and so is the history of hosted tools.
+- `function` tools are offered as they are. A `custom` (freeform) tool is offered as a function taking one string, and its calls go back out as `custom_tool_call` items carrying that string. `namespace` tools and hosted tools (`web_search`, `file_search` and the like) are dropped rather than refused.
+- `max_output_tokens`, `temperature`, `top_p`, `tool_choice`, and a JSON `text.format` are honored. Fields only a hosted service acts on (`store`, `include`, `reasoning`, `prompt_cache_key`, `client_metadata`, `parallel_tool_calls`) and any other unknown field are ignored.
+
 ## Pointing tools at it
 
 Every client needs only a base URL. The gateway ignores API keys (see [Auth and loopback](#auth-and-loopback)), but most SDKs refuse to start without one, so set any placeholder.
@@ -192,7 +230,9 @@ An Ollama client gets the routes in the table above and nothing else. Managing m
 | Harness | Dialect | How it is wired |
 | --- | --- | --- |
 | `claude` (Claude Code) | Anthropic | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, and `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` |
+| `codex` | OpenAI Responses | `-c` overrides naming a `hedos` provider with `wire_api="responses"`, `-m <model>`, the model's `model_context_window`, and `HEDOS_API_KEY` |
 | `opencode` | OpenAI | an inline config in `OPENCODE_CONFIG_CONTENT`, so your own `opencode.json` is neither read nor written |
+| `pi` | OpenAI | a generated extension, `pi-hedos-<port>.ts`, registering a `hedos` provider, loaded with `-e` and removed when Pi exits, plus `--provider hedos --model <model>` |
 | `aider` | OpenAI | `OPENAI_API_BASE`, `OPENAI_API_KEY`, and `--model openai/<model>` |
 | `goose` | OpenAI | `GOOSE_PROVIDER=openai`, `OPENAI_HOST`, and `OPENAI_BASE_PATH=v1/chat/completions` |
 | `crush` | OpenAI | a generated `crush.json`, named by `CRUSH_GLOBAL_CONFIG` |
@@ -389,11 +429,12 @@ While a song renders it holds the GPU, as an image job does, so a `/v1/audio/spe
 
 ## Tool calling
 
-All three chat dialects carry tools. A request that offers tools to a model without the `tools` capability is a `400` (`<model> does not support tool calling`); `hedos ls --capability tools` lists the ones that have it.
+All four chat dialects carry tools. A request that offers tools to a model without the `tools` capability is a `400` (`<model> does not support tool calling`); `hedos ls --capability tools` lists the ones that have it.
 
 - **OpenAI.** Send `tools` and, optionally, `tool_choice` (a string or an object; `"none"` removes the tools entirely). Earlier turns carry `tool_calls` on assistant messages and `tool_call_id` on `tool` messages; a call's `arguments` may be a JSON-encoded string or an object. The answer's `message.tool_calls` holds the calls, with `finish_reason` `tool_calls` and `content` `null` when there is no text. Streamed, each call arrives whole in one chunk, with its `index`.
 - **Ollama.** Send `tools`. Calls come back in `message.tool_calls` with their `arguments` as an object, and `done_reason` stays `stop`, as Ollama reports it.
 - **Anthropic.** Send `tools` and, optionally, `tool_choice`: `auto`, `any` (a tool must be called), `tool` with a `name`, or `none` (the model never sees the tools). Calls come back as `tool_use` blocks with `stop_reason` `tool_use`, which wins over any other stop reason so an agent loop keeps going. Streamed, each call is one `content_block_start`, one `input_json_delta` holding its whole input, and a `content_block_stop`. `tool_result` blocks in later turns become tool messages for the model.
+- **OpenAI Responses.** Send `tools` and, optionally, `tool_choice` (`auto`, `required`, `none`, or a named function). Each call comes back as its own `function_call` item with a `call_id`; send the result back as a `function_call_output` item with that `call_id`. A call to a `custom` tool is a `custom_tool_call` item carrying its raw `input`, answered with a `custom_tool_call_output`. Streamed, each call is one `response.output_item.added`, its whole arguments in one `response.function_call_arguments.delta` and `.done` (for a custom tool, its whole input in one `response.custom_tool_call_input.delta` and `.done`), and `response.output_item.done`.
 
 ## Streaming
 
@@ -402,12 +443,14 @@ All three chat dialects carry tools. A request that offers tools to a model with
 | OpenAI | whole answer; `"stream": true` streams | server-sent events, `data:` frames | a chunk carrying `finish_reason`, then `data: [DONE]` |
 | Ollama | streams; `"stream": false` for one object | newline-delimited JSON | a line with `"done": true` and the stats |
 | Anthropic | whole answer; `"stream": true` streams | server-sent events with `event:` names | `message_delta`, then `message_stop`; no `[DONE]` sentinel |
+| OpenAI Responses | whole answer; `"stream": true` streams | server-sent events with `event:` names | `response.completed` (or `response.incomplete` when it ran out of tokens); no `[DONE]` sentinel |
 
 - **OpenAI.** `stream_options.include_usage` adds a usage frame (empty `choices`, then `usage`) before `[DONE]`. A model's reasoning streams as `reasoning_content` in the delta.
 - **Ollama.** `"think": true` asks a model to think, and its thinking streams in `message.thinking`.
 - **Anthropic.** The grammar is `message_start`, then a `content_block_start` / `content_block_delta` / `content_block_stop` group per content block, then `message_delta` and `message_stop`.
+- **OpenAI Responses.** The grammar is `response.created` and `response.in_progress`, then each output item opened with `response.output_item.added`, its deltas, and `response.output_item.done`, then the terminal event. Text is a `message` item (`response.output_text.delta`); a model's reasoning is a `reasoning` item (`response.reasoning_text.delta`). Items arrive in the order the model produced them.
 
-A streamed chat on `/v1/chat/completions`, `/api/chat`, or `/v1/messages` may run for 10 minutes. Past that it ends with an in-band error, `the request timed out after 600s`. A failure after the stream has begun is also sent in-band, since the status line has already gone: an error frame followed by `[DONE]` on OpenAI, an `{"error": …}` line on Ollama, an `error` event on Anthropic. Image generation is cut off at 10 minutes and speech at 5, each with a `504`.
+A streamed chat on `/v1/chat/completions`, `/api/chat`, `/v1/messages`, or `/v1/responses` may run for 10 minutes. Past that it ends with an in-band error, `the request timed out after 600s`. A failure after the stream has begun is also sent in-band, since the status line has already gone: an error frame followed by `[DONE]` on OpenAI, an `{"error": …}` line on Ollama, an `error` event on Anthropic, and `response.failed` on Responses, carrying the output so far and an `error.code` (`invalid_prompt` for a request the model's runtime refused, which a client should not retry). Image generation is cut off at 10 minutes and speech at 5, each with a `504`.
 
 ## Request details
 
